@@ -1,4 +1,10 @@
 // background.js
+//
+// Network access is authorised by the `host_permissions` (MV3) / `permissions`
+// (MV2) entries in chrome_manifest.json and firefox_manifest.json: every host
+// this script fetches from must be listed there. There is no URL filter in this
+// file, so a new mirror or CDN node only needs a manifest entry (the
+// `https://*.pawchive.pw/*` pattern covers n1-n4, file. and img.).
 
 // Helper function to format bytes
 function formatBytes(bytes) {

@@ -10,11 +10,74 @@
 
   console.log('Kemono Downloader extension loaded');
 
+  // --- Site helpers ---------------------------------------------------
+  const SITE_BASES = ['kemono.cr', 'coomer.st', 'pawchive.pw'];
+
+  function normalizeHost(host) {
+    return String(host || '').toLowerCase().replace(/\.+$/, '');
+  }
+
+  // The site a URL belongs to (apex domain), or null when it is not one.
+  // Mirrors is_pawchive_url() in src/kemonodownloader/download_policy.py.
+  function siteDomainFor(url) {
+    let host;
+    try {
+      host = normalizeHost(new URL(url).hostname);
+    } catch (e) {
+      return null;
+    }
+    const listed = SITE_BASES.find(d => host === d || host === 'www.' + d);
+    if (listed) {
+      return listed;
+    }
+    // Pawchive has rotated its suffix before (pawchive.st, now pawchive.pw).
+    const labels = host.split('.');
+    if (labels.length === 2 && labels[0] === 'pawchive') {
+      return host;
+    }
+    return null;
+  }
+
+  // Build a file URL from an API file/attachment entry. The site names the
+  // media server that holds the file (n1-n4.pawchive.pw, n1-n4.kemono.cr, ...);
+  // asking it directly saves a redirect. Mirrors direct_download_url() in
+  // src/kemonodownloader/download_utils.py, and falls back to the site's own
+  // address when the entry carries no usable server.
+  function fileUrlFor(entry) {
+    const path = entry && entry.path;
+    if (!path) {
+      return null;
+    }
+    const fallback = `https://${domain}${path}`;
+    const server = entry.server;
+    if (!server) {
+      return fallback;
+    }
+    let parsed;
+    try {
+      parsed = new URL(server);
+    } catch (e) {
+      return fallback;
+    }
+    const host = normalizeHost(parsed.hostname);
+    const trusted = parsed.protocol === 'https:' &&
+      parsed.port === '' &&
+      (parsed.pathname === '' || parsed.pathname === '/') &&
+      (host === domain || host.endsWith('.' + domain));
+    if (!trusted) {
+      return fallback;
+    }
+    const dataPath = path.startsWith('/data/')
+      ? path
+      : '/data/' + path.replace(/^\/+/, '');
+    return `https://${host}${dataPath}`;
+  }
+
   // Check page type
   const url = window.location.href;
   console.log('Current URL:', url);
   let isPostPage = url.includes('/post/');
-  let isKemonoDomain = url.includes('kemono.cr') || url.includes('coomer.st');
+  let isKemonoDomain = siteDomainFor(url) !== null;
 
   console.log('Page type:', isPostPage ? 'Post page' : 'Other page');
   console.log('Kemono domain:', isKemonoDomain);
@@ -54,7 +117,7 @@
 
       console.log('Parsed:', { service, creator_id, post_id });
 
-      domain = url.includes('coomer.st') ? 'coomer.st' : 'kemono.cr';
+      domain = siteDomainFor(url);
       api_base = `https://${domain}/api/v1`;
     }
   }
@@ -104,7 +167,7 @@
     if (isKemonoDomain) {
       message.textContent = 'Navigate to a post page to start downloading! Look for posts with files or attachments.';
     } else {
-      message.textContent = 'This extension works on Kemono and Coomer sites. Visit kemono.cr or coomer.st to use the downloader.';
+      message.textContent = 'This extension works on Kemono, Coomer and Pawchive sites. Visit kemono.cr, coomer.st or pawchive.pw to use the downloader.';
     }
     message.style.marginBottom = '24px';
     message.style.color = '#94a3b8';
@@ -158,7 +221,7 @@
         if (postIndex >= 4) {
           service = parts[postIndex - 3];
         }
-        domain = window.location.href.includes('coomer.st') ? 'coomer.st' : 'kemono.cr';
+        domain = siteDomainFor(window.location.href);
         api_base = `https://${domain}/api/v1`;
         console.log('Fallback parsed:', { service, creator_id, post_id, domain });
       }
@@ -190,6 +253,11 @@
         console.error('Unable to determine post identifiers:', { service, creator_id, post_id });
         return false;
       }
+    }
+
+    if (!domain || !api_base) {
+      console.error('Unable to determine the site domain:', window.location.href);
+      return false;
     }
 
     try {
@@ -309,18 +377,16 @@
 
       // Main file
       if (postData.file && postData.file.path) {
-        const file_url = `https://${domain}${postData.file.path}`;
         const file_name = postData.file.name || 'file';
-        files.push({ url: file_url, filename: file_name, type: 'file', checked: true });
+        files.push({ url: fileUrlFor(postData.file), urlFallback: `https://${domain}${postData.file.path}`, filename: file_name, type: 'file', checked: true });
       }
 
       // Attachments
       if (postData.attachments) {
         postData.attachments.forEach((att, index) => {
           if (att.path) {
-            const att_url = `https://${domain}${att.path}`;
             const att_name = att.name || `attachment_${index}`;
-            files.push({ url: att_url, filename: att_name, type: 'attachment', checked: true });
+            files.push({ url: fileUrlFor(att), urlFallback: `https://${domain}${att.path}`, filename: att_name, type: 'attachment', checked: true });
           }
         });
       }
@@ -709,6 +775,106 @@
     return modal;
   }
 
+  // Ask the background to fetch one file, resolving with its base64 payload.
+  function fetchFileFrom(url, file, fileIndex, totalFiles) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({
+        action: 'fetch_file',
+        url: url,
+        filename: file.filename,
+        fileIndex: fileIndex,
+        totalFiles: totalFiles
+      }, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else if (response && response.error) {
+          reject(new Error(response.error));
+        } else {
+          resolve(response);
+        }
+      });
+    });
+  }
+
+  function isPawchiveFileHost(url) {
+    try {
+      const host = normalizeHost(new URL(url).hostname);
+      return host === 'pawchive.pw' || host.endsWith('.pawchive.pw');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Read a file from the page's own origin instead of the background script.
+  // Pawchive's media nodes answer 403 to a browser user agent that arrives
+  // without the browser's Sec-Fetch-* headers, while a page fetch always
+  // carries them; the nodes also allow cross-origin reads, so this works from
+  // the post page. Returns the same shape as the background's fetch_file.
+  async function fetchFileFromPage(url) {
+    const response = await fetch(url, { credentials: 'omit', cache: 'no-cache' });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+    const blob = await response.blob();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (bytes.length === 0) {
+      throw new Error('Empty response received');
+    }
+
+    const chunks = [];
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    const binaryString = chunks.join('');
+
+    // Encode in chunks that are a multiple of 3 bytes, so no base64 padding is
+    // inserted in the middle of the data.
+    let base64Data;
+    const base64Chunk = 786432;
+    if (binaryString.length > base64Chunk) {
+      const parts = [];
+      for (let i = 0; i < binaryString.length; i += base64Chunk) {
+        parts.push(btoa(binaryString.slice(i, i + base64Chunk)));
+      }
+      base64Data = parts.join('');
+    } else {
+      base64Data = btoa(binaryString);
+    }
+
+    console.log(`Fetched ${url} from the page (${bytes.length} bytes, type: ${blob.type})`);
+    return { success: true, data: base64Data, type: blob.type };
+  }
+
+  // Fetch one file for the ZIP: the media server the API named, then the
+  // site's own address when that node no longer holds the file, then the
+  // page's origin when the node refuses the request. Resolves with the
+  // response and the URL that produced it.
+  async function fetchFileForDownload(file, fileIndex, totalFiles) {
+    const mediaUrl = file.url;
+    const siteUrl = file.urlFallback && file.urlFallback !== mediaUrl ? file.urlFallback : null;
+
+    try {
+      return { response: await fetchFileFrom(mediaUrl, file, fileIndex, totalFiles), url: mediaUrl };
+    } catch (error) {
+      console.warn(`Fetching ${file.filename} from the media server failed: ${error.message}`);
+
+      if (siteUrl && /HTTP (404|410)/.test(error.message)) {
+        try {
+          return { response: await fetchFileFrom(siteUrl, file, fileIndex, totalFiles), url: siteUrl };
+        } catch (siteError) {
+          console.warn(`Fetching ${file.filename} from the site failed: ${siteError.message}`);
+        }
+      }
+
+      if (isPawchiveFileHost(mediaUrl) && /HTTP 403/.test(error.message)) {
+        return { response: await fetchFileFromPage(mediaUrl), url: mediaUrl };
+      }
+
+      throw error;
+    }
+  }
+
   // Download as ZIP
   async function downloadAsZip(selectedFiles, downloadText, autoRename) {
     console.log('Creating ZIP with', selectedFiles.length, 'files');
@@ -805,23 +971,10 @@
             message: `Downloading ${processedFiles + 1}/${totalFiles}: ${file.filename}`,
             progress: Math.round(baseProgress + (processedFiles / totalFiles) * progressRange)
           });
-          const response = await new Promise((resolve, reject) => {
-            chrome.runtime.sendMessage({
-              action: 'fetch_file',
-              url: file.url,
-              filename: file.filename,
-              fileIndex: processedFiles + 1,
-              totalFiles: totalFiles
-            }, (response) => {
-              if (chrome.runtime.lastError) {
-                reject(new Error(chrome.runtime.lastError.message));
-              } else if (response && response.error) {
-                reject(new Error(response.error));
-              } else {
-                resolve(response);
-              }
-            });
-          });
+          // Ask for the file on the media server the API named, and fall back
+          // to the site's own address, then to a page fetch, when that fails.
+          const fetched = await fetchFileForDownload(file, processedFiles + 1, totalFiles);
+          const response = fetched.response;
 
           if (!response || !response.success) {
             console.error(`Failed to fetch ${file.filename}`);
@@ -831,6 +984,9 @@
             });
             continue;
           }
+
+          // Later individual downloads of this file should use the URL that worked.
+          file.url = fetched.url;
 
           // Validate response data
           if (!response.data || typeof response.data !== 'string') {
@@ -1295,7 +1451,7 @@
   function updateButtonForCurrentPage() {
     const newUrl = window.location.href;
     const newIsPostPage = newUrl.includes('/post/');
-    const newIsKemonoDomain = newUrl.includes('kemono.cr') || newUrl.includes('coomer.st');
+    const newIsKemonoDomain = siteDomainFor(newUrl) !== null;
 
     console.log('updateButtonForCurrentPage called:', {
       newUrl,
@@ -1333,7 +1489,7 @@
           service = parts[parts.length - 5];
           creator_id = parts[parts.length - 3];
           post_id = parts[parts.length - 1];
-          domain = newUrl.includes('coomer.st') ? 'coomer.st' : 'kemono.cr';
+          domain = siteDomainFor(newUrl);
           api_base = `https://${domain}/api/v1`;
           fetchPostData();
         }
@@ -1369,7 +1525,7 @@
           service = parts[parts.length - 5];
           creator_id = parts[parts.length - 3];
           post_id = parts[parts.length - 1];
-          domain = newUrl.includes('coomer.st') ? 'coomer.st' : 'kemono.cr';
+          domain = siteDomainFor(newUrl);
           api_base = `https://${domain}/api/v1`;
 
           console.log('Updated URL parsing:', { service, creator_id, post_id });

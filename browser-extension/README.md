@@ -1,15 +1,15 @@
 # Kemono Downloader Browser Extension
 
-A standalone browser extension for downloading content from Kemono and Coomer sites. This extension provides an alternative to the desktop application, allowing you to download posts directly from your browser.
+A standalone browser extension for downloading content from Kemono, Coomer and Pawchive sites. This extension provides an alternative to the desktop application, allowing you to download posts directly from your browser.
 
 ## Core Features
 
-- Download individual posts or multiple files from Kemono/Coomer pages
+- Download individual posts or multiple files from Kemono/Coomer/Pawchive pages
 - Selective file downloads with checkbox selection
 - ZIP compression for multiple files with progress tracking
 - Individual downloads for large video files
 - Automatic file organization and naming
-- Compatible with both kemono.cr and coomer.st
+- Compatible with kemono.cr, coomer.st and pawchive.pw
 
 The extension works independently from the desktop application and uses your browser's download manager.
 
@@ -38,7 +38,7 @@ The extension works independently from the desktop application and uses your bro
 
 ## How It Works
 
-The extension automatically detects when you're on a Kemono or Coomer post page and provides a download interface. You can select which files to download and choose between ZIP compression or individual file downloads.
+The extension automatically detects when you're on a Kemono, Coomer or Pawchive post page and provides a download interface. You can select which files to download and choose between ZIP compression or individual file downloads.
 
 ## Manifest & Browser compatibility 
 
@@ -79,7 +79,8 @@ Files are downloaded directly to your browser's default download folder.
 - If you see an alert: **"Post data not loaded yet. Please try again."**, open the **Browser Console** (Ctrl+Shift+J) and look for messages that start with `Fetching:` or `Fetch error:` — copy any errors and share them for help.
 - Common causes:
   - **URL parsing failed** due to a different page layout or URL structure; try reloading the post page and clicking the button again.
-  - **HTTP 403 / Authentication required**: If you see `Fetch error: HTTP 403`, the post API may require that you are logged in or that cookies are sent. Ensure you are logged in on `kemono.cr`/`coomer.st`, then reload the page and try again.
+  - **HTTP 403 / Authentication required**: If you see `Fetch error: HTTP 403`, the post API may require that you are logged in or that cookies are sent. Ensure you are logged in on `kemono.cr`/`coomer.st`/`pawchive.pw`, then reload the page and try again.
+  - **Pawchive file servers**: Pawchive keeps each file on one of four media nodes (`n1`–`n4.pawchive.pw`) and the API names the one that holds it. Those nodes answer `HTTP 403` to browser user agents whose request is missing the browser's usual `Sec-Fetch-*` headers, and `HTTP 404` when asked for a file held by another node. The extension requests the named node directly and retries a file once from the site's own address if that fails.
   - **Site blocks JSON API requests**: Some sites (or CDNs) intentionally block JSON API requests from unknown clients; the extension will now attempt a background fetch with a special `Accept: text/css` header (which some sites accept) and try to parse the response from the page as a fallback.
   - **Servers returning JSON with non-JSON content-type**: Some servers return JSON data but set the `Content-Type` to a non-JSON value (e.g., `text/css`). The extension will now attempt to parse the response body as JSON even when the content-type is not `application/json`.
   - **CORS or network errors** may prevent the API fetch; the Browser Console will show HTTP status codes or CORS errors. The extension will retry the API fetch once including credentials when a 403 is detected, and then try a background fetch fallback if necessary.
@@ -104,4 +105,4 @@ User actions:
 - `downloads`: To save files to your computer
 - `activeTab`: To access the current tab
 - `storage`: For extension settings
-- Host permissions for kemono.cr and coomer.st
+- Host permissions for kemono.cr, coomer.st and pawchive.pw, their media nodes (`n1`–`n4`) and their thumbnail servers (`img.`)
